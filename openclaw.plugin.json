@@ -1,7 +1,7 @@
 {
   "id": "czkawka-cli",
   "name": "Czkawka CLI",
-  "description": "Standalone Czkawka CLI wrapper for exact duplicate and similar video scans with cache/config reuse and optional normalized artifacts.",
+  "description": "Standalone Czkawka CLI wrapper for exact duplicate and similar video scans with cache/config reuse, plus Windows empty-folder scan and recycle.",
   "version": "0.1.0",
   "skills": ["./skills"],
   "contracts": {
@@ -10,7 +10,9 @@
       "czkawka_cli_validate",
       "czkawka_cli_cache_info",
       "czkawka_cli_dup_hash_scan",
-      "czkawka_cli_similar_video_scan"
+      "czkawka_cli_similar_video_scan",
+      "czkawka_cli_empty_folders_scan",
+      "czkawka_cli_empty_folders_recycle"
     ]
   },
   "configSchema": {

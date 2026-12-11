@@ -1,3 +1,4 @@
+import { registerEmptyFolderTools } from "./src/tool-empty-folders";
 import { pluginId, getCfg } from "./src/plugin-meta";
 import { registerToolStatus } from "./src/tool-status";
 import { registerToolValidate } from "./src/tool-validate";
@@ -18,6 +19,7 @@ export default function register(api: any) {
     }
   });
 
+  registerEmptyFolderTools(api, getCfg);
   registerToolStatus(api, getCfg);
   registerToolValidate(api, getCfg);
   registerToolCacheInfo(api, getCfg);

@@ -56,6 +56,11 @@ function resolvePwsh(): string {
   return "pwsh.exe";
 }
 
+export function runWindowsPowerShell(script: string, timeoutMs: number, sta = false): CmdResult {
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return runCmd(resolvePwsh(), ["-NoProfile", "-NonInteractive", ...(sta ? ["-STA"] : []), "-EncodedCommand", encoded], { timeoutMs });
+}
+
 export function runCmdViaPwsh(
   command: string,
   args: string[],
