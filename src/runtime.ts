@@ -25,11 +25,14 @@ export function runCmd(
     timeout: opts?.timeoutMs,
     maxBuffer: 32 * 1024 * 1024,
   });
+  const errCode = (cp.error as NodeJS.ErrnoException | undefined)?.code;
+  const errMsg = cp.error ? (errCode ? `${errCode}: ${cp.error.message}` : String(cp.error.message || cp.error)) : "";
+  const stderr = cp.stderr ? (errMsg && !cp.stderr.includes(errMsg) ? `${cp.stderr.trim()}\n${errMsg}` : cp.stderr) : errMsg;
   return {
-    ok: cp.status === 0,
+    ok: !cp.error && cp.status === 0,
     code: cp.status ?? 1,
     stdout: cp.stdout ?? "",
-    stderr: cp.stderr ?? "",
+    stderr,
     command,
     args,
     cwd: opts?.cwd,
@@ -169,22 +172,48 @@ export function checkPathWritable(p: string): { exists: boolean; writable: boole
   }
 }
 
-export function findExecutableOnPath(name: string): string | null {
-  const pathVar = process.env.PATH || "";
-  const exts = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
-  for (const dir of pathVar.split(path.delimiter)) {
+export function getPathEnvKey(env: NodeJS.ProcessEnv): string {
+  return Object.keys(env).find((k) => k.toLowerCase() === "path") || "PATH";
+}
+
+export function findAllExecutablesOnPath(
+  name: string,
+  opts?: { pathVar?: string; platform?: NodeJS.Platform },
+): string[] {
+  const platform = opts?.platform ?? process.platform;
+  const pathVar = opts?.pathVar ?? process.env[getPathEnvKey(process.env)] ?? "";
+  const delimiter = platform === "win32" ? ";" : ":";
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const exts = platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  const seen = new Set<string>();
+  const found: string[] = [];
+
+  for (const rawDir of pathVar.split(delimiter)) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
     if (!dir) continue;
     for (const ext of exts) {
-      const p = path.join(dir, `${name}${ext}`);
+      const p = pathApi.join(dir, `${name}${ext}`);
+      const key = platform === "win32" ? p.toLowerCase() : p;
+      if (seen.has(key)) continue;
       try {
+        const st = fs.statSync(p);
+        if (!st.isFile()) continue;
         fs.accessSync(p, fs.constants.X_OK);
-        return p;
+        seen.add(key);
+        found.push(p);
       } catch {
         // continue
       }
     }
   }
-  return null;
+  return found;
+}
+
+export function findExecutableOnPath(
+  name: string,
+  opts?: { pathVar?: string; platform?: NodeJS.Platform },
+): string | null {
+  return findAllExecutablesOnPath(name, opts)[0] ?? null;
 }
 
 export function resolveExecutable(configuredPath: string | undefined, fallbackName: string): string | null {
@@ -200,12 +229,14 @@ export function prependPathDirs(env: NodeJS.ProcessEnv, filePaths: Array<string 
     new Set(
       filePaths
         .filter((p): p is string => !!p && p.trim().length > 0)
+        .filter((p) => path.basename(p) !== p)
         .map((p) => path.dirname(p)),
     ),
   );
   if (!dirs.length) return env;
-  const pathVar = env.PATH || "";
-  return { ...env, PATH: `${dirs.join(path.delimiter)}${pathVar ? path.delimiter + pathVar : ""}` };
+  const pathKey = getPathEnvKey(env);
+  const pathVar = env[pathKey] || "";
+  return { ...env, [pathKey]: `${dirs.join(path.delimiter)}${pathVar ? path.delimiter + pathVar : ""}` };
 }
 
 export function buildCzkawkaEnv(opts: {
