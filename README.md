@@ -28,6 +28,8 @@ npm run check
 
 ### 1. MCP サーバー登録 (`~/.hermes/config.yaml`)
 
+Linux / WSL の場合:
+
 ```yaml
 mcp_servers:
   czkawka:
@@ -45,12 +47,32 @@ mcp_servers:
     #   CZKAWKA_CONFIG_PATH: "/path/to/config"
 ```
 
+Windows ネイティブの場合（WSL や `pwsh.exe` を経由せず直接 `czkawka_cli.exe` / `windows_czkawka_cli.exe` を実行します）:
+
+```yaml
+mcp_servers:
+  czkawka:
+    command: "node"
+    args:
+      - "C:/path/to/czkawka-cli/dist/mcp.js"
+    # 任意: PATH に無い場合は明示指定
+    # env:
+    #   CZKAWKA_CLI_PATH: "C:/path/to/windows_czkawka_cli.exe"
+    #   CZKAWKA_OUTPUT_ROOT: "C:/path/to/output"
+```
+
 Hermes Agent 上では `mcp_czkawka_czkawka_cli_validate` のように `mcp_<server>_<tool>` の名前で登録されます。
 
 ### 2. スキル配置 (`~/.hermes/skills/`)
 
 ```bash
+# Linux / WSL
 ln -s /path/to/czkawka-cli/skills/czkawka-cli ~/.hermes/skills/czkawka-cli
+```
+
+```powershell
+# Windows (PowerShell)
+Copy-Item -Recurse C:\path\to\czkawka-cli\skills\czkawka-cli "$HOME\.hermes\skills\czkawka-cli"
 ```
 
 ### MCP サーバーの設定方法

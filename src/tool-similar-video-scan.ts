@@ -18,10 +18,11 @@ export async function executeToolSimilarVideoScan(cfg: CzkawkaPluginConfig, para
     : [];
   const runner = String(params.runner || "").toLowerCase();
   const useWindowsCli =
-    params.useWindowsCli === true ||
-    runner === "windows" ||
-    runner === "windows-pwsh" ||
-    (runner !== "native" && shouldUseWindowsCliForPaths(rawDirs));
+    process.platform !== "win32" &&
+    (params.useWindowsCli === true ||
+      runner === "windows" ||
+      runner === "windows-pwsh" ||
+      (runner !== "native" && shouldUseWindowsCliForPaths(rawDirs)));
   const normPaths = (v: unknown) =>
     useWindowsCli ? normalizeWindowsPathArray(v) : normalizeFsPathArray(v);
   const directories = normPaths(params.directories);
