@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { buildCzkawkaEnv, findExecutableOnPath, normalizeExtensionsForCzkawka, resolveExecutable, runCmd, runCmdViaPwsh } from "./runtime";
+import { buildCzkawkaEnv, findAllExecutablesOnPath, findExecutableOnPath, normalizeExtensionsForCzkawka, resolveExecutable, runCmd, runCmdViaPwsh } from "./runtime";
 import type { AnyObj, CmdResult, CzkawkaPluginConfig, CropDetect, HashType } from "./types";
 
 export function effectiveCacheRoot(cfg: CzkawkaPluginConfig, override?: string): string {
@@ -42,17 +42,156 @@ export function resolveBinaries(cfg: CzkawkaPluginConfig, platform: NodeJS.Platf
   };
 }
 
+export type FailedBinaryCandidate = {
+  path: string;
+  code: number;
+  reason: string;
+};
+
+export type VerifiedBinaryResult = {
+  ok: boolean;
+  version: string;
+  path: string | null;
+  stderr: string;
+  stdout: string;
+  code: number;
+  fallbackUsed: boolean;
+  failedCandidates: FailedBinaryCandidate[];
+};
+
+export function resolveExecutableCandidates(opts: {
+  configuredPath?: string;
+  fallbackNames: string[];
+  pathVar?: string;
+  platform?: NodeJS.Platform;
+}): string[] {
+  if (opts.configuredPath && opts.configuredPath.trim()) {
+    return [opts.configuredPath.trim()];
+  }
+  const platform = opts.platform ?? process.platform;
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (const name of opts.fallbackNames) {
+    for (const p of findAllExecutablesOnPath(name, { pathVar: opts.pathVar, platform })) {
+      const key = platform === "win32" ? p.toLowerCase() : p;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push(p);
+    }
+  }
+  if (!candidates.length && opts.fallbackNames.length) {
+    candidates.push(opts.fallbackNames[0]);
+  }
+  return candidates;
+}
+
 export function getVersion(pathOrCmd: string | null, args: string[] = ["--version"], env?: NodeJS.ProcessEnv): {
   ok: boolean;
   version: string;
   path: string | null;
   stderr: string;
   stdout: string;
+  code: number;
 } {
-  if (!pathOrCmd) return { ok: false, version: "", path: null, stderr: "not configured", stdout: "" };
+  if (!pathOrCmd) return { ok: false, version: "", path: null, stderr: "not configured", stdout: "", code: 1 };
   const r = runCmd(pathOrCmd, args, { env, timeoutMs: 15000 });
   const line = (r.stdout || r.stderr).split(/\r?\n/).find((s) => s.trim()) || "";
-  return { ok: r.ok, version: line.trim(), path: pathOrCmd, stderr: r.stderr.trim(), stdout: r.stdout.trim() };
+  return { ok: r.ok, version: line.trim(), path: pathOrCmd, stderr: r.stderr.trim(), stdout: r.stdout.trim(), code: r.code };
+}
+
+export function resolveVerifiedBinary(opts: {
+  configuredPath?: string;
+  fallbackNames: string[];
+  versionArgs: string[];
+  env?: NodeJS.ProcessEnv;
+  pathVar?: string;
+  platform?: NodeJS.Platform;
+}): VerifiedBinaryResult {
+  const candidates = resolveExecutableCandidates({
+    configuredPath: opts.configuredPath,
+    fallbackNames: opts.fallbackNames,
+    pathVar: opts.pathVar,
+    platform: opts.platform,
+  });
+  const failedCandidates: FailedBinaryCandidate[] = [];
+  let firstFailure: ReturnType<typeof getVersion> | null = null;
+
+  for (const candidate of candidates) {
+    const v = getVersion(candidate, opts.versionArgs, opts.env);
+    if (v.ok) {
+      return {
+        ...v,
+        fallbackUsed: failedCandidates.length > 0,
+        failedCandidates,
+      };
+    }
+    if (!firstFailure) firstFailure = v;
+    const reason = v.stderr || v.stdout || `exited with code ${v.code}`;
+    failedCandidates.push({
+      path: candidate,
+      code: v.code,
+      reason,
+    });
+  }
+
+  return {
+    ok: false,
+    version: firstFailure?.version ?? "",
+    path: firstFailure?.path ?? candidates[0] ?? null,
+    stderr: firstFailure?.stderr ?? "binary not available",
+    stdout: firstFailure?.stdout ?? "",
+    code: firstFailure?.code ?? 1,
+    fallbackUsed: false,
+    failedCandidates,
+  };
+}
+
+export function resolveWorkingBinaries(
+  cfg: CzkawkaPluginConfig,
+  opts?: { checkVideoDeps?: boolean; platform?: NodeJS.Platform; pathVar?: string },
+) {
+  const platform = opts?.platform ?? process.platform;
+  const checkVideoDeps = opts?.checkVideoDeps !== false;
+  const czkawkaCli = resolveVerifiedBinary({
+    configuredPath: cfg.czkawkaCliPath?.trim() || (platform === "win32" ? cfg.windowsCzkawkaCliPath?.trim() : undefined),
+    fallbackNames: platform === "win32" ? ["czkawka_cli", "windows_czkawka_cli"] : ["czkawka_cli"],
+    versionArgs: ["--version"],
+    platform,
+    pathVar: opts?.pathVar,
+  });
+
+  const skippedResult = (fallbackPath: string | null): VerifiedBinaryResult => ({
+    ok: true,
+    version: "skipped",
+    path: fallbackPath,
+    stderr: "",
+    stdout: "",
+    code: 0,
+    fallbackUsed: false,
+    failedCandidates: [],
+  });
+
+  const ffmpeg = checkVideoDeps
+    ? resolveVerifiedBinary({
+        configuredPath: cfg.ffmpegPath,
+        fallbackNames: ["ffmpeg"],
+        versionArgs: ["-version"],
+        platform,
+        pathVar: opts?.pathVar,
+      })
+    : skippedResult(resolveExecutable(cfg.ffmpegPath, "ffmpeg"));
+
+  const ffprobe = checkVideoDeps
+    ? resolveVerifiedBinary({
+        configuredPath: cfg.ffprobePath,
+        fallbackNames: ["ffprobe"],
+        versionArgs: ["-version"],
+        platform,
+        pathVar: opts?.pathVar,
+      })
+    : skippedResult(resolveExecutable(cfg.ffprobePath, "ffprobe"));
+
+  return { czkawkaCli, ffmpeg, ffprobe };
 }
 
 export function getWindowsCzkawkaVersion(
@@ -167,17 +306,24 @@ export function runCzkawkaCli(opts: {
     return { result, binaries, env: process.env as NodeJS.ProcessEnv };
   }
 
+  const working = resolveWorkingBinaries(opts.cfg, { checkVideoDeps: opts.args[0] === "video" });
+  const effectiveBinaries = {
+    czkawkaCliPath: working.czkawkaCli.path || binaries.czkawkaCliPath,
+    ffmpegPath: working.ffmpeg.path || binaries.ffmpegPath,
+    ffprobePath: working.ffprobe.path || binaries.ffprobePath,
+  };
+
   const env = buildCzkawkaEnv({
     cacheRootEffective: opts.cacheRootEffective,
     configRootEffective: opts.configRootEffective,
-    ffmpegPath: binaries.ffmpegPath || undefined,
-    ffprobePath: binaries.ffprobePath || undefined,
+    ffmpegPath: effectiveBinaries.ffmpegPath || undefined,
+    ffprobePath: effectiveBinaries.ffprobePath || undefined,
   });
-  const cmd = binaries.czkawkaCliPath || "czkawka_cli";
+  const cmd = effectiveBinaries.czkawkaCliPath || "czkawka_cli";
   const result = runCmd(cmd, opts.args, { env, timeoutMs: 60 * 60 * 1000 });
   // czkawka exit code 11 = "duplicates found" (intentional, not a crash)
   if (result.code === 11) result.ok = true;
-  return { result, binaries, env };
+  return { result, binaries: effectiveBinaries, env };
 }
 
 export function loadRawJsonIfExists(filePath: string | null): { ok: boolean; data: unknown | null; error?: string } {

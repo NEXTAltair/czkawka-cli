@@ -1,13 +1,13 @@
 import { latestArtifacts } from "./artifacts";
 import { getToolDefinition } from "./tool-definitions";
-import { resolveBinaries, effectiveCacheRoot, effectiveConfigRoot, getWindowsCzkawkaVersion } from "./czkawka";
+import { effectiveCacheRoot, effectiveConfigRoot, getWindowsCzkawkaVersion, resolveWorkingBinaries } from "./czkawka";
 import { toToolResult } from "./runtime";
 import type { AnyObj, CzkawkaPluginConfig } from "./types";
 import { pluginId } from "./plugin-meta";
 
 export async function executeToolStatus(cfg: CzkawkaPluginConfig, params: AnyObj = {}) {
   const def = getToolDefinition("czkawka_cli_plugin_status");
-  const bins = resolveBinaries(cfg);
+  const working = resolveWorkingBinaries(cfg, { checkVideoDeps: true });
   const winCzk = getWindowsCzkawkaVersion(cfg);
   const cacheRootEffective = effectiveCacheRoot(cfg);
   const configRootEffective = effectiveConfigRoot(cfg);
@@ -31,12 +31,12 @@ export async function executeToolStatus(cfg: CzkawkaPluginConfig, params: AnyObj
       defaultSimilarVideoCropDetect: cfg.defaultSimilarVideoCropDetect,
     },
     resolved: {
-      czkawkaCliPath: bins.czkawkaCliPath,
+      czkawkaCliPath: working.czkawkaCli.path,
       windowsCzkawkaCliPath: winCzk.path,
       windowsCzkawkaCliVersion: winCzk.ok ? winCzk.version : null,
       windowsCzkawkaCliOk: winCzk.ok,
-      ffmpegPath: bins.ffmpegPath,
-      ffprobePath: bins.ffprobePath,
+      ffmpegPath: working.ffmpeg.path,
+      ffprobePath: working.ffprobe.path,
       cacheRootEffective,
       configRootEffective,
       outputRoot: cfg.outputRoot,
