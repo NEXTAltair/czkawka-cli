@@ -1,9 +1,11 @@
 ---
 name: czkawka-cli
-description: Use the Czkawka CLI OpenClaw plugin for exact duplicate and similar-video scans. Use this when the user wants duplicate detection, similar video detection, plugin validation/status, or cache diagnostics. This skill enforces plugin tool calls (not shell/exec), explains cache policy (acceleration only), and defines success criteria using rawJsonPath/manifestPath artifacts.
+description: Use the Czkawka CLI tools (OpenClaw plugin or MCP server in Hermes Agent and other MCP clients) for exact duplicate and similar-video scans. Use this when the user wants duplicate detection, similar video detection, runtime validation/status, or cache diagnostics. This skill enforces structured tool calls (not shell/exec), explains cache policy (acceleration only), and defines success criteria using rawJsonPath/manifestPath artifacts.
 ---
 
-# Czkawka CLI Plugin Skill
+# Czkawka CLI Skill
+
+Works with both **OpenClaw** (native plugin tools `czkawka_cli_*`) and **Hermes Agent / MCP clients** (MCP server tools exposed as `czkawka_cli_*` or prefixed like `mcp_<server>_czkawka_cli_*`, e.g. `mcp_czkawka_czkawka_cli_validate`).
 
 Use this skill when the user wants to:
 - find exact duplicate files (hash-based)
@@ -13,9 +15,9 @@ Use this skill when the user wants to:
 
 ## Intent Mapping (Required)
 
-Map user intent to plugin tools first. Do not default to shell commands.
+Map user intent to the registered Czkawka tools first (using the client's MCP prefix if applicable, such as `mcp_<server>_`). Do not default to shell commands.
 
-- "check if the plugin works" / "smoke test Czkawka plugin"
+- "check if the plugin/tools work" / "smoke test Czkawka"
   - `czkawka_cli_validate`
   - `czkawka_cli_plugin_status`
 - "find duplicate files" / "exact duplicates" / "same file content"
@@ -28,14 +30,14 @@ Map user intent to plugin tools first. Do not default to shell commands.
 
 ## Hard Rules
 
-- Use plugin tool calls only. Do not use `exec`/`process` to run:
+- Use structured tool calls only (OpenClaw plugin tools or MCP tools). Do not use `exec`/`process`/terminal shell to run:
   - `czkawka_cli ...`
   - `czkawka ...`
   - `czkawka_cli_validate` (tool name, not shell command)
 - Do not infer installation/PATH problems from plugin hook blocks.
   - Hook blocks are policy errors, not proof of missing binaries.
-- `czkawka_cli_*` names are plugin tools, not CLI commands.
-- This plugin is non-destructive in v1. Do not propose delete/move/trash/hardlink operations.
+- `czkawka_cli_*` names are tool names, not CLI commands.
+- This integration is non-destructive in v1. Do not propose delete/move/trash/hardlink operations.
 - `similar_video` results are review candidates only. Never treat them as auto-delete or auto-merge decisions.
 
 ## Cache Policy (Important)
