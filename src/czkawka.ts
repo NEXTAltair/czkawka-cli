@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { buildCzkawkaEnv, normalizeExtensionsForCzkawka, resolveExecutable, runCmd, runCmdViaPwsh } from "./runtime";
+import { buildCzkawkaEnv, findExecutableOnPath, normalizeExtensionsForCzkawka, resolveExecutable, runCmd, runCmdViaPwsh } from "./runtime";
 import type { AnyObj, CmdResult, CzkawkaPluginConfig, CropDetect, HashType } from "./types";
 
 export function effectiveCacheRoot(cfg: CzkawkaPluginConfig, override?: string): string {
@@ -23,9 +23,20 @@ function requireDefault(kind: "cache" | "config"): string {
   return kind === "cache" ? path.join(home, ".cache", "czkawka") : path.join(home, ".config", "czkawka");
 }
 
-export function resolveBinaries(cfg: CzkawkaPluginConfig) {
+export function resolveBinaries(cfg: CzkawkaPluginConfig, platform: NodeJS.Platform = process.platform) {
+  let czkawkaCliPath: string | null;
+  if (platform === "win32") {
+    czkawkaCliPath =
+      cfg.czkawkaCliPath?.trim() ||
+      cfg.windowsCzkawkaCliPath?.trim() ||
+      findExecutableOnPath("czkawka_cli") ||
+      findExecutableOnPath("windows_czkawka_cli") ||
+      "czkawka_cli";
+  } else {
+    czkawkaCliPath = resolveExecutable(cfg.czkawkaCliPath, "czkawka_cli");
+  }
   return {
-    czkawkaCliPath: resolveExecutable(cfg.czkawkaCliPath, "czkawka_cli"),
+    czkawkaCliPath,
     ffmpegPath: resolveExecutable(cfg.ffmpegPath, "ffmpeg"),
     ffprobePath: resolveExecutable(cfg.ffprobePath, "ffprobe"),
   };
@@ -44,13 +55,25 @@ export function getVersion(pathOrCmd: string | null, args: string[] = ["--versio
   return { ok: r.ok, version: line.trim(), path: pathOrCmd, stderr: r.stderr.trim(), stdout: r.stdout.trim() };
 }
 
-export function getWindowsCzkawkaVersion(cfg: CzkawkaPluginConfig, args: string[] = ["--version"]): {
+export function getWindowsCzkawkaVersion(
+  cfg: CzkawkaPluginConfig,
+  args: string[] = ["--version"],
+  platform: NodeJS.Platform = process.platform,
+): {
   ok: boolean;
   version: string;
   path: string;
   stderr: string;
   stdout: string;
 } {
+  if (platform === "win32") {
+    const cmd =
+      cfg.windowsCzkawkaCliPath?.trim() ||
+      resolveBinaries(cfg, platform).czkawkaCliPath ||
+      "czkawka_cli";
+    const v = getVersion(cmd, args);
+    return { ...v, path: v.path || cmd };
+  }
   const cmd = cfg.windowsCzkawkaCliPath || "windows_czkawka_cli";
   const r = runCmdViaPwsh(cmd, args, { timeoutMs: 15000 });
   const line = (r.stdout || r.stderr).split(/\r?\n/).find((s) => s.trim()) || "";
@@ -133,7 +156,7 @@ export function runCzkawkaCli(opts: {
 }): { result: CmdResult; binaries: ReturnType<typeof resolveBinaries>; env: NodeJS.ProcessEnv } {
   const binaries = resolveBinaries(opts.cfg);
 
-  if (opts.useWindowsCli) {
+  if (opts.useWindowsCli && process.platform !== "win32") {
     const cmd = opts.cfg.windowsCzkawkaCliPath || "windows_czkawka_cli";
     const winArgs = [...opts.args, "-W"].map((arg) =>
       arg.startsWith("/") ? wslPathToWindowsCliPath(arg) : arg,
@@ -174,17 +197,20 @@ export function normalizePathArray(v: unknown): string[] {
     : [];
 }
 
-export function normalizeFsPathArray(v: unknown): string[] {
-  return normalizePathArray(v).map(toCzkawkaFsPath);
+export function normalizeFsPathArray(v: unknown, platform: NodeJS.Platform = process.platform): string[] {
+  return normalizePathArray(v).map((p) => toCzkawkaFsPath(p, platform));
 }
 
 export function normalizeWindowsPathArray(v: unknown): string[] {
   return normalizePathArray(v).map(toWindowsCzkawkaPath);
 }
 
-export function toCzkawkaFsPath(input: string): string {
+export function toCzkawkaFsPath(input: string, platform: NodeJS.Platform = process.platform): string {
   const s = String(input || "").trim();
   if (!s) return s;
+  if (platform === "win32") {
+    return toWindowsCzkawkaPath(s);
+  }
   const m = /^([A-Za-z]):[\\/](.*)$/.exec(s);
   if (!m) return s;
   const drive = m[1].toLowerCase();
@@ -200,7 +226,8 @@ export function isWslDriveMountPath(p: string): boolean {
   return /^\/mnt\/[A-Za-z](?:\/|$)/.test(String(p || ""));
 }
 
-export function shouldUseWindowsCliForPaths(paths: string[]): boolean {
+export function shouldUseWindowsCliForPaths(paths: string[], platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === "win32") return false;
   return paths.some((p) => isWindowsStylePath(p) || isWslDriveMountPath(p));
 }
 
