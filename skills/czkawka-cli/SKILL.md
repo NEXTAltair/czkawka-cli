@@ -1,6 +1,6 @@
 ---
 name: czkawka-cli
-description: Use the Czkawka CLI tools (OpenClaw plugin or MCP server in Hermes Agent and other MCP clients) for exact duplicate and similar-video scans. Use this when the user wants duplicate detection, similar video detection, runtime validation/status, or cache diagnostics. This skill enforces structured tool calls (not shell/exec), explains cache policy (acceleration only), and defines success criteria using rawJsonPath/manifestPath artifacts.
+description: Use the Czkawka CLI tools (OpenClaw plugin or MCP server in Hermes Agent and other MCP clients) for exact duplicate and similar-video scans, and (OpenClaw plugin only) Windows empty-folder detection and recycling. Use this when the user wants duplicate detection, similar video detection, runtime validation/status, or cache diagnostics. This skill enforces structured tool calls (not shell/exec), explains cache policy (acceleration only), and defines success criteria using rawJsonPath/manifestPath artifacts.
 ---
 
 # Czkawka CLI Skill
@@ -10,6 +10,7 @@ Works with both **OpenClaw** (native plugin tools `czkawka_cli_*`) and **Hermes 
 Use this skill when the user wants to:
 - find exact duplicate files (hash-based)
 - find similar videos (review required)
+- find empty Windows folders or move reviewed empty folders to the Recycle Bin
 - validate the Czkawka plugin/runtime setup
 - inspect Czkawka cache/config reuse behavior
 
@@ -24,6 +25,8 @@ Map user intent to the registered Czkawka tools first (using the client's MCP pr
   - `czkawka_cli_dup_hash_scan`
 - "find similar videos" / "visually similar recordings"
   - `czkawka_cli_similar_video_scan`
+- "find empty folders" → `czkawka_cli_empty_folders_scan`
+- "remove empty folders" → scan, show the exact proposed paths, then call `czkawka_cli_empty_folders_recycle` only after the owner approves those paths
 - "show cache status / cache files / config path"
   - `czkawka_cli_cache_info`
   - `czkawka_cli_plugin_status`
@@ -37,7 +40,7 @@ Map user intent to the registered Czkawka tools first (using the client's MCP pr
 - Do not infer installation/PATH problems from plugin hook blocks.
   - Hook blocks are policy errors, not proof of missing binaries.
 - `czkawka_cli_*` names are tool names, not CLI commands.
-- This integration is non-destructive in v1. Do not propose delete/move/trash/hardlink operations.
+- Only approved empty-folder recycling is supported, and only through the OpenClaw plugin (the MCP server does not expose it). Do not propose permanent deletion or recycling files, duplicates, or similar videos.
 - `similar_video` results are review candidates only. Never treat them as auto-delete or auto-merge decisions.
 
 ## Cache Policy (Important)
@@ -56,13 +59,15 @@ Map user intent to the registered Czkawka tools first (using the client's MCP pr
 - `czkawka_cli_cache_info`
 - `czkawka_cli_dup_hash_scan`
 - `czkawka_cli_similar_video_scan`
+- `czkawka_cli_empty_folders_scan`
+- `czkawka_cli_empty_folders_recycle`
 
 Not wrapped yet (do not promise these):
 - `broken`
 - `bad-names`
 - `image`
 - `music`
-- destructive operations (`delete-method`, trash, hardlink, symlink, move)
+- file deletion, permanent folder deletion, hardlink, symlink, move
 
 ## Quick Start
 
@@ -74,6 +79,13 @@ Not wrapped yet (do not promise these):
    - call `czkawka_cli_dup_hash_scan`
 4. Run similar video scan (review-only):
    - call `czkawka_cli_similar_video_scan`
+
+## Windows empty-folder workflow
+
+1. Scan with `directories` (drive-letter or `/mnt/<drive>/…` paths) and optional `excludedDirectories`.
+2. Read `manifestPath` for all `candidates` and the eligible `recyclableCandidates`; the response preview can be truncated. An empty scan root can itself be a candidate. Nested empty folders are grouped under the topmost empty folder.
+3. Ask the owner to confirm the exact proposed paths. Call recycle with `scanId`, those exact `paths` from `recyclableCandidates`, and `confirm: true`. The tool rejects paths outside the list, drive roots, and folders that contain files or reparse points. Use only a local fixed drive and an interactive Windows session; avoid live writer directories.
+4. Check every entry of `results` (partial success is possible) and scan again to verify what remains.
 
 ## Recommended Parameters
 

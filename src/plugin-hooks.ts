@@ -107,7 +107,8 @@ export function registerPluginHooks(api: any) {
         blockReason:
           "blocked shell call: do not run Czkawka CLI directly in this workflow. " +
           "Use plugin tools instead: czkawka_cli_validate, czkawka_cli_plugin_status, " +
-          "czkawka_cli_dup_hash_scan, czkawka_cli_similar_video_scan. " +
+          "czkawka_cli_dup_hash_scan, czkawka_cli_similar_video_scan, czkawka_cli_empty_folders_scan, " +
+          "czkawka_cli_empty_folders_recycle (after confirmation). " +
           "This is a hook policy block, not a PATH/install error.",
       };
     }
@@ -120,7 +121,8 @@ export function registerPluginHooks(api: any) {
           "blocked shell call: 'czkawka-cli' plugin id is not an OpenClaw CLI subcommand. " +
           "Also, plugin tools are not shell/CLI commands. " +
           "Call czkawka_cli_validate / czkawka_cli_plugin_status / czkawka_cli_dup_hash_scan / " +
-          "czkawka_cli_similar_video_scan directly as plugin tools with JSON params. " +
+          "czkawka_cli_similar_video_scan / czkawka_cli_empty_folders_scan / " +
+          "czkawka_cli_empty_folders_recycle directly as plugin tools with JSON params. " +
           "This is a hook policy block, not a PATH/install error.",
       };
     }

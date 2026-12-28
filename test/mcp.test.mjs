@@ -46,7 +46,7 @@ function runMcpSession(requests, { args = [], env = {} } = {}) {
   });
 }
 
-test("OpenClaw plugin entry registers all 5 tools and executes status", async () => {
+test("OpenClaw plugin entry registers all manifest tools and executes status", async () => {
   const { default: register } = await import(OPENCLAW_ENTRY);
   const tools = new Map();
   const hooks = new Map();
@@ -80,7 +80,9 @@ test("OpenClaw plugin entry registers all 5 tools and executes status", async ()
 
     register(api);
 
-    assert.equal(tools.size, 5);
+    const manifest = JSON.parse(fs.readFileSync(new URL("../openclaw.plugin.json", import.meta.url), "utf-8"));
+    assert.equal(manifest.contracts.tools.length, 7);
+    assert.deepEqual([...tools.keys()].sort(), [...manifest.contracts.tools].sort());
     assert.ok(hooks.has("before_tool_call"));
     assert.ok(methods.has("czkawka-cli.status"));
 

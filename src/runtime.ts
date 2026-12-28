@@ -44,6 +44,8 @@ export function runCmd(
 const PWSH_CANDIDATES = [
   "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
   "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+  // Native Windows: PowerShell 7 may be absent, Windows PowerShell is built in.
+  path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
 ];
 
 function resolvePwsh(): string {
@@ -57,6 +59,11 @@ function resolvePwsh(): string {
     try { fs.accessSync(p, fs.constants.X_OK); return p; } catch { /* continue */ }
   }
   return "pwsh.exe";
+}
+
+export function runWindowsPowerShell(script: string, timeoutMs: number, sta = false): CmdResult {
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return runCmd(resolvePwsh(), ["-NoProfile", "-NonInteractive", ...(sta ? ["-STA"] : []), "-EncodedCommand", encoded], { timeoutMs });
 }
 
 export function runCmdViaPwsh(
