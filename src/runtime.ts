@@ -44,6 +44,8 @@ export function runCmd(
 const PWSH_CANDIDATES = [
   "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
   "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+  // Native Windows: PowerShell 7 may be absent, Windows PowerShell is built in.
+  path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
 ];
 
 function resolvePwsh(): string {
