@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { toWindowsCzkawkaPath, shouldUseWindowsCliForPaths } from "./czkawka";
+import { isWindowsStylePath, isWslDriveMountPath, toWindowsCzkawkaPath } from "./czkawka";
 import { runWindowsPowerShell, toToolResult, writeJsonFile } from "./runtime";
 import type { CzkawkaPluginConfig } from "./types";
 
@@ -13,7 +13,7 @@ const manifest = (cfg: CzkawkaPluginConfig, id: string) =>
 function windowsPaths(value: unknown): string[] {
   if (!Array.isArray(value) || value.length === 0) throw new Error("Expected a nonempty list of Windows paths");
   return value.map((p) => {
-    if (typeof p !== "string" || !shouldUseWindowsCliForPaths([p]) || /[\x00-\x1f]/.test(p) || p.trim() !== p) {
+    if (typeof p !== "string" || !(isWindowsStylePath(p) || isWslDriveMountPath(p)) || /[\x00-\x1f]/.test(p) || p.trim() !== p) {
       throw new Error("Use an absolute drive path (C:\\… or /mnt/c/…)");
     }
     const win = path.win32.resolve(toWindowsCzkawkaPath(p));
@@ -58,32 +58,105 @@ while ($todo.Count -gt 0) {
     $todo.Push($child)
   }
 }
-# ALLOWUNDO requests recycling. WANTNUKEWARNING keeps Windows from silently
-# falling back to permanent deletion if the drive cannot recycle the item.
+# Fail closed: the sink aborts unless Windows says the item will go to the
+# Recycle Bin, so an unavailable bin never turns into permanent deletion.
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class CzkawkaRecycle {
-  [StructLayout(LayoutKind.Sequential)]
-  private struct FileOp {
-    public IntPtr hwnd;
-    public uint operation;
-    public IntPtr from, to;
-    public ushort flags;
-    public int aborted;
-    public IntPtr mappings, title;
+[ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICzkawkaShellItem { }
+[ComImport, Guid("04b0f1a7-9490-44bc-96e1-4296a31252e2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICzkawkaSink {
+  [PreserveSig] int StartOperations();
+  [PreserveSig] int FinishOperations(int hr);
+  [PreserveSig] int PreRenameItem(uint f, IntPtr a, IntPtr b);
+  [PreserveSig] int PostRenameItem(uint f, IntPtr a, IntPtr b, int hr, IntPtr c);
+  [PreserveSig] int PreMoveItem(uint f, IntPtr a, IntPtr b, IntPtr c);
+  [PreserveSig] int PostMoveItem(uint f, IntPtr a, IntPtr b, IntPtr c, int hr, IntPtr d);
+  [PreserveSig] int PreCopyItem(uint f, IntPtr a, IntPtr b, IntPtr c);
+  [PreserveSig] int PostCopyItem(uint f, IntPtr a, IntPtr b, IntPtr c, int hr, IntPtr d);
+  [PreserveSig] int PreDeleteItem(uint f, IntPtr a);
+  [PreserveSig] int PostDeleteItem(uint f, IntPtr a, int hr, IntPtr recycledItem);
+  [PreserveSig] int PreNewItem(uint f, IntPtr a, IntPtr b);
+  [PreserveSig] int PostNewItem(uint f, IntPtr a, IntPtr b, IntPtr c, uint attrs, int hr, IntPtr d);
+  [PreserveSig] int UpdateProgress(uint total, uint done);
+  [PreserveSig] int ResetTimer();
+  [PreserveSig] int PauseTimer();
+  [PreserveSig] int ResumeTimer();
+}
+[ComImport, Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICzkawkaFileOperation {
+  uint Advise(ICzkawkaSink sink);
+  void Unadvise(uint cookie);
+  void SetOperationFlags(uint flags);
+  void SetProgressMessage(IntPtr message);
+  void SetProgressDialog(IntPtr dialog);
+  void SetProperties(IntPtr properties);
+  void SetOwnerWindow(IntPtr hwnd);
+  void ApplyPropertiesToItem(IntPtr item);
+  void ApplyPropertiesToItems(IntPtr items);
+  void RenameItem(IntPtr item, IntPtr name, IntPtr sink);
+  void RenameItems(IntPtr items, IntPtr name);
+  void MoveItem(IntPtr item, IntPtr dest, IntPtr name, IntPtr sink);
+  void MoveItems(IntPtr items, IntPtr dest);
+  void CopyItem(IntPtr item, IntPtr dest, IntPtr name, IntPtr sink);
+  void CopyItems(IntPtr items, IntPtr dest);
+  void DeleteItem(ICzkawkaShellItem item, IntPtr sink);
+  void DeleteItems(IntPtr items);
+  void NewItem(IntPtr dest, uint attrs, IntPtr name, IntPtr template, IntPtr sink);
+  [PreserveSig] int PerformOperations();
+  [return: MarshalAs(UnmanagedType.Bool)] bool GetAnyOperationsAborted();
+}
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public class CzkawkaRecycleSink : ICzkawkaSink {
+  const int Abort = unchecked((int)0x80004004);
+  public bool Refused, Recycled;
+  public int StartOperations() { return 0; }
+  public int FinishOperations(int hr) { return 0; }
+  public int PreRenameItem(uint f, IntPtr a, IntPtr b) { return Abort; }
+  public int PostRenameItem(uint f, IntPtr a, IntPtr b, int hr, IntPtr c) { return 0; }
+  public int PreMoveItem(uint f, IntPtr a, IntPtr b, IntPtr c) { return Abort; }
+  public int PostMoveItem(uint f, IntPtr a, IntPtr b, IntPtr c, int hr, IntPtr d) { return 0; }
+  public int PreCopyItem(uint f, IntPtr a, IntPtr b, IntPtr c) { return Abort; }
+  public int PostCopyItem(uint f, IntPtr a, IntPtr b, IntPtr c, int hr, IntPtr d) { return 0; }
+  public int PreDeleteItem(uint f, IntPtr a) {
+    if ((f & 0x80) != 0) return 0; // TSF_DELETE_RECYCLE_IF_POSSIBLE
+    Refused = true;
+    return Abort;
   }
-  [DllImport("shell32.dll", ExactSpelling = true)]
-  private static extern int SHFileOperationW(ref FileOp request);
-  public static void Run(string item) {
-    if (item.Length >= 260) throw new ArgumentException("Path too long for Windows Shell recycling");
-    IntPtr source = Marshal.StringToHGlobalUni(item + "\0");
+  public int PostDeleteItem(uint f, IntPtr a, int hr, IntPtr recycledItem) {
+    if (hr >= 0 && recycledItem != IntPtr.Zero) Recycled = true;
+    return 0;
+  }
+  public int PreNewItem(uint f, IntPtr a, IntPtr b) { return Abort; }
+  public int PostNewItem(uint f, IntPtr a, IntPtr b, IntPtr c, uint attrs, int hr, IntPtr d) { return 0; }
+  public int UpdateProgress(uint total, uint done) { return 0; }
+  public int ResetTimer() { return 0; }
+  public int PauseTimer() { return 0; }
+  public int ResumeTimer() { return 0; }
+}
+public static class CzkawkaRecycle {
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = false)]
+  private static extern void SHCreateItemFromParsingName(string path, IntPtr context, [In] ref Guid iid,
+    [MarshalAs(UnmanagedType.Interface)] out ICzkawkaShellItem item);
+  public static void Run(string path) {
+    if (path.Length >= 260) throw new ArgumentException("Path too long for Windows Shell recycling");
+    Guid iid = typeof(ICzkawkaShellItem).GUID;
+    ICzkawkaShellItem item;
+    SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
+    var operation = (ICzkawkaFileOperation)Activator.CreateInstance(
+      Type.GetTypeFromCLSID(new Guid("3ad05575-8857-4850-9277-11b85bdb8e09")));
+    var sink = new CzkawkaRecycleSink();
+    // RECYCLEONDELETE | EARLYFAILURE | NOERRORUI | ALLOWUNDO | NOCONFIRMATION | SILENT
+    operation.SetOperationFlags(0x00080000 | 0x00100000 | 0x0400 | 0x0040 | 0x0010 | 0x0004);
+    uint cookie = operation.Advise(sink);
     try {
-      var request = new FileOp { operation = 3, from = source, flags = 0x4000 | 0x0040 | 0x0010 | 0x0400 | 0x0004 };
-      int result = SHFileOperationW(ref request);
-      if (result != 0 || request.aborted != 0)
-        throw new InvalidOperationException("Windows recycle failed or was canceled: " + result);
-    } finally { Marshal.FreeHGlobal(source); }
+      operation.DeleteItem(item, IntPtr.Zero);
+      int result = operation.PerformOperations();
+      if (sink.Refused) throw new InvalidOperationException("Windows cannot recycle this folder; nothing was deleted");
+      if (result < 0 || operation.GetAnyOperationsAborted() || !sink.Recycled)
+        throw new InvalidOperationException("Windows recycle failed or was canceled: 0x" + result.ToString("X8"));
+    } finally { operation.Unadvise(cookie); }
   }
 }
 '@
