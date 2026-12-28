@@ -51,14 +51,19 @@ try {
   const done = await recycle([selected]);
   assert(done.ok, JSON.stringify(done));
   assert(!fs.existsSync(path.dirname(target)));
-  const encodedDir = Buffer.from(path.win32.dirname(selected), "utf8").toString("base64");
-  const encodedName = Buffer.from(path.win32.basename(selected), "utf8").toString("base64");
-  const recycleReadback = `
-$dir = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedDir}'))
-$name = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedName}'))
-$bin = (New-Object -ComObject Shell.Application).NameSpace(10)
-foreach ($item in $bin.Items()) {
-  if ($item.Name -ceq $name -and $item.ExtendedProperty('System.Recycle.DeletedFrom') -eq $dir) { exit 0 }
+  const encodedTarget = Buffer.from(selected, "utf8").toString("base64");
+  // Read the $I records directly: enumerating the shell namespace is too slow on a full bin.
+  // Czkawka may lower-case scanned paths, so compare case-insensitively as Windows does.
+  const recycleReadback = String.raw`
+$target = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedTarget}'))
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$bin = [IO.Path]::Combine([IO.Path]::GetPathRoot($target), '$Recycle.Bin', $sid)
+foreach ($record in [IO.Directory]::GetFiles($bin, '$I*')) {
+  $bytes = [IO.File]::ReadAllBytes($record)
+  if ($bytes.Length -lt 30 -or [BitConverter]::ToInt64($bytes, 0) -ne 2) { continue }
+  $original = [Text.Encoding]::Unicode.GetString($bytes, 28, ([BitConverter]::ToInt32($bytes, 24) - 1) * 2)
+  $payload = [IO.Path]::Combine($bin, '$R' + [IO.Path]::GetFileName($record).Substring(2))
+  if ($original -ieq $target -and [IO.Directory]::Exists($payload)) { exit 0 }
 }
 throw 'Test folder was not found in the Windows Recycle Bin'
 `;

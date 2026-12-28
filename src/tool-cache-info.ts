@@ -3,7 +3,7 @@ import path from "node:path";
 import { effectiveCacheRoot, effectiveConfigRoot } from "./czkawka";
 import { getToolDefinition } from "./tool-definitions";
 import { toToolResult } from "./runtime";
-import type { AnyObj } from "./types";
+import type { AnyObj, CzkawkaPluginConfig } from "./types";
 
 function kindGuess(name: string): string {
   const n = name.toLowerCase();
@@ -34,32 +34,34 @@ function listFiles(dir: string, maxFiles: number) {
     .slice(0, maxFiles);
 }
 
-export function registerToolCacheInfo(api: any, getCfg: (api: any) => any) {
+export async function executeToolCacheInfo(cfg: CzkawkaPluginConfig, params: AnyObj = {}) {
   const def = getToolDefinition("czkawka_cli_cache_info");
-  api.registerTool(
-    {
-      name: def.name,
-      description: def.description,
-      parameters: def.parameters,
-      async execute(_id: string, params: AnyObj) {
-        const cfg = getCfg(api);
-        const includeFiles = params.includeFiles !== false;
-        const maxFiles = typeof params.maxFiles === "number" ? Math.max(1, Math.min(5000, Math.trunc(params.maxFiles))) : 200;
-        const cacheRoot = effectiveCacheRoot(cfg);
-        const configRoot = effectiveConfigRoot(cfg);
-        const cacheFiles = includeFiles ? listFiles(cacheRoot, maxFiles) : [];
-        return toToolResult({
-          ok: true,
-          tool: def.name,
-          cacheRoot,
-          configRoot,
-          cacheFiles,
-          summary: {
-            fileCount: cacheFiles.length,
-            totalBytes: cacheFiles.reduce((n, f) => n + Number(f.sizeBytes || 0), 0),
-          },
-        });
-      },
+  const includeFiles = params.includeFiles !== false;
+  const maxFiles = typeof params.maxFiles === "number" ? Math.max(1, Math.min(5000, Math.trunc(params.maxFiles))) : 200;
+  const cacheRoot = effectiveCacheRoot(cfg);
+  const configRoot = effectiveConfigRoot(cfg);
+  const cacheFiles = includeFiles ? listFiles(cacheRoot, maxFiles) : [];
+  return {
+    ok: true,
+    tool: def.name,
+    cacheRoot,
+    configRoot,
+    cacheFiles,
+    summary: {
+      fileCount: cacheFiles.length,
+      totalBytes: cacheFiles.reduce((n, f) => n + Number(f.sizeBytes || 0), 0),
     },
-  );
+  };
+}
+
+export function registerToolCacheInfo(api: any, getCfg: (api: any) => CzkawkaPluginConfig) {
+  const def = getToolDefinition("czkawka_cli_cache_info");
+  api.registerTool({
+    name: def.name,
+    description: def.description,
+    parameters: def.parameters,
+    async execute(_id: string, params: AnyObj) {
+      return toToolResult(await executeToolCacheInfo(getCfg(api), params));
+    },
+  });
 }

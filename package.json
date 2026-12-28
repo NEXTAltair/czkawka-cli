@@ -3,9 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "czkawka-cli-mcp": "./dist/mcp.js"
+  },
   "scripts": {
-    "build": "esbuild index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/index.js --sourcemap",
-    "check": "npm run build && node --input-type=module --eval \"const entry = await import('./dist/index.js'); if (typeof entry.default !== 'function') throw new Error('dist/index.js must export the plugin register function as default')\""
+    "build": "esbuild index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/index.js --sourcemap && esbuild mcp.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/mcp.js --sourcemap",
+    "test": "node --test test/*.test.mjs",
+    "check": "npm run build && node --input-type=module --eval \"const entry = await import('./dist/index.js'); if (typeof entry.default !== 'function') throw new Error('dist/index.js must export the plugin register function as default')\" && npm test"
   },
   "files": [
     "dist",

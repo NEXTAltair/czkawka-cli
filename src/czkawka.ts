@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { buildCzkawkaEnv, normalizeExtensionsForCzkawka, resolveExecutable, runCmd, runCmdViaPwsh } from "./runtime";
+import { buildCzkawkaEnv, findAllExecutablesOnPath, findExecutableOnPath, normalizeExtensionsForCzkawka, resolveExecutable, runCmd, runCmdViaPwsh } from "./runtime";
 import type { AnyObj, CmdResult, CzkawkaPluginConfig, CropDetect, HashType } from "./types";
 
 export function effectiveCacheRoot(cfg: CzkawkaPluginConfig, override?: string): string {
@@ -23,12 +23,66 @@ function requireDefault(kind: "cache" | "config"): string {
   return kind === "cache" ? path.join(home, ".cache", "czkawka") : path.join(home, ".config", "czkawka");
 }
 
-export function resolveBinaries(cfg: CzkawkaPluginConfig) {
+export function resolveBinaries(cfg: CzkawkaPluginConfig, platform: NodeJS.Platform = process.platform) {
+  let czkawkaCliPath: string | null;
+  if (platform === "win32") {
+    czkawkaCliPath =
+      cfg.czkawkaCliPath?.trim() ||
+      cfg.windowsCzkawkaCliPath?.trim() ||
+      findExecutableOnPath("czkawka_cli") ||
+      findExecutableOnPath("windows_czkawka_cli") ||
+      "czkawka_cli";
+  } else {
+    czkawkaCliPath = resolveExecutable(cfg.czkawkaCliPath, "czkawka_cli");
+  }
   return {
-    czkawkaCliPath: resolveExecutable(cfg.czkawkaCliPath, "czkawka_cli"),
+    czkawkaCliPath,
     ffmpegPath: resolveExecutable(cfg.ffmpegPath, "ffmpeg"),
     ffprobePath: resolveExecutable(cfg.ffprobePath, "ffprobe"),
   };
+}
+
+export type FailedBinaryCandidate = {
+  path: string;
+  code: number;
+  reason: string;
+};
+
+export type VerifiedBinaryResult = {
+  ok: boolean;
+  version: string;
+  path: string | null;
+  stderr: string;
+  stdout: string;
+  code: number;
+  fallbackUsed: boolean;
+  failedCandidates: FailedBinaryCandidate[];
+};
+
+export function resolveExecutableCandidates(opts: {
+  configuredPath?: string;
+  fallbackNames: string[];
+  pathVar?: string;
+  platform?: NodeJS.Platform;
+}): string[] {
+  if (opts.configuredPath && opts.configuredPath.trim()) {
+    return [opts.configuredPath.trim()];
+  }
+  const platform = opts.platform ?? process.platform;
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (const name of opts.fallbackNames) {
+    for (const p of findAllExecutablesOnPath(name, { pathVar: opts.pathVar, platform })) {
+      const key = platform === "win32" ? p.toLowerCase() : p;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push(p);
+    }
+  }
+  if (!candidates.length && opts.fallbackNames.length) {
+    candidates.push(opts.fallbackNames[0]);
+  }
+  return candidates;
 }
 
 export function getVersion(pathOrCmd: string | null, args: string[] = ["--version"], env?: NodeJS.ProcessEnv): {
@@ -37,20 +91,128 @@ export function getVersion(pathOrCmd: string | null, args: string[] = ["--versio
   path: string | null;
   stderr: string;
   stdout: string;
+  code: number;
 } {
-  if (!pathOrCmd) return { ok: false, version: "", path: null, stderr: "not configured", stdout: "" };
+  if (!pathOrCmd) return { ok: false, version: "", path: null, stderr: "not configured", stdout: "", code: 1 };
   const r = runCmd(pathOrCmd, args, { env, timeoutMs: 15000 });
   const line = (r.stdout || r.stderr).split(/\r?\n/).find((s) => s.trim()) || "";
-  return { ok: r.ok, version: line.trim(), path: pathOrCmd, stderr: r.stderr.trim(), stdout: r.stdout.trim() };
+  return { ok: r.ok, version: line.trim(), path: pathOrCmd, stderr: r.stderr.trim(), stdout: r.stdout.trim(), code: r.code };
 }
 
-export function getWindowsCzkawkaVersion(cfg: CzkawkaPluginConfig, args: string[] = ["--version"]): {
+export function resolveVerifiedBinary(opts: {
+  configuredPath?: string;
+  fallbackNames: string[];
+  versionArgs: string[];
+  env?: NodeJS.ProcessEnv;
+  pathVar?: string;
+  platform?: NodeJS.Platform;
+}): VerifiedBinaryResult {
+  const candidates = resolveExecutableCandidates({
+    configuredPath: opts.configuredPath,
+    fallbackNames: opts.fallbackNames,
+    pathVar: opts.pathVar,
+    platform: opts.platform,
+  });
+  const failedCandidates: FailedBinaryCandidate[] = [];
+  let firstFailure: ReturnType<typeof getVersion> | null = null;
+
+  for (const candidate of candidates) {
+    const v = getVersion(candidate, opts.versionArgs, opts.env);
+    if (v.ok) {
+      return {
+        ...v,
+        fallbackUsed: failedCandidates.length > 0,
+        failedCandidates,
+      };
+    }
+    if (!firstFailure) firstFailure = v;
+    const reason = v.stderr || v.stdout || `exited with code ${v.code}`;
+    failedCandidates.push({
+      path: candidate,
+      code: v.code,
+      reason,
+    });
+  }
+
+  return {
+    ok: false,
+    version: firstFailure?.version ?? "",
+    path: firstFailure?.path ?? candidates[0] ?? null,
+    stderr: firstFailure?.stderr ?? "binary not available",
+    stdout: firstFailure?.stdout ?? "",
+    code: firstFailure?.code ?? 1,
+    fallbackUsed: false,
+    failedCandidates,
+  };
+}
+
+export function resolveWorkingBinaries(
+  cfg: CzkawkaPluginConfig,
+  opts?: { checkVideoDeps?: boolean; platform?: NodeJS.Platform; pathVar?: string },
+) {
+  const platform = opts?.platform ?? process.platform;
+  const checkVideoDeps = opts?.checkVideoDeps !== false;
+  const czkawkaCli = resolveVerifiedBinary({
+    configuredPath: cfg.czkawkaCliPath?.trim() || (platform === "win32" ? cfg.windowsCzkawkaCliPath?.trim() : undefined),
+    fallbackNames: platform === "win32" ? ["czkawka_cli", "windows_czkawka_cli"] : ["czkawka_cli"],
+    versionArgs: ["--version"],
+    platform,
+    pathVar: opts?.pathVar,
+  });
+
+  const skippedResult = (fallbackPath: string | null): VerifiedBinaryResult => ({
+    ok: true,
+    version: "skipped",
+    path: fallbackPath,
+    stderr: "",
+    stdout: "",
+    code: 0,
+    fallbackUsed: false,
+    failedCandidates: [],
+  });
+
+  const ffmpeg = checkVideoDeps
+    ? resolveVerifiedBinary({
+        configuredPath: cfg.ffmpegPath,
+        fallbackNames: ["ffmpeg"],
+        versionArgs: ["-version"],
+        platform,
+        pathVar: opts?.pathVar,
+      })
+    : skippedResult(resolveExecutable(cfg.ffmpegPath, "ffmpeg"));
+
+  const ffprobe = checkVideoDeps
+    ? resolveVerifiedBinary({
+        configuredPath: cfg.ffprobePath,
+        fallbackNames: ["ffprobe"],
+        versionArgs: ["-version"],
+        platform,
+        pathVar: opts?.pathVar,
+      })
+    : skippedResult(resolveExecutable(cfg.ffprobePath, "ffprobe"));
+
+  return { czkawkaCli, ffmpeg, ffprobe };
+}
+
+export function getWindowsCzkawkaVersion(
+  cfg: CzkawkaPluginConfig,
+  args: string[] = ["--version"],
+  platform: NodeJS.Platform = process.platform,
+): {
   ok: boolean;
   version: string;
   path: string;
   stderr: string;
   stdout: string;
 } {
+  if (platform === "win32") {
+    const cmd =
+      cfg.windowsCzkawkaCliPath?.trim() ||
+      resolveBinaries(cfg, platform).czkawkaCliPath ||
+      "czkawka_cli";
+    const v = getVersion(cmd, args);
+    return { ...v, path: v.path || cmd };
+  }
   const cmd = cfg.windowsCzkawkaCliPath || "windows_czkawka_cli";
   const r = runCmdViaPwsh(cmd, args, { timeoutMs: 15000 });
   const line = (r.stdout || r.stderr).split(/\r?\n/).find((s) => s.trim()) || "";
@@ -133,7 +295,7 @@ export function runCzkawkaCli(opts: {
 }): { result: CmdResult; binaries: ReturnType<typeof resolveBinaries>; env: NodeJS.ProcessEnv } {
   const binaries = resolveBinaries(opts.cfg);
 
-  if (opts.useWindowsCli) {
+  if (opts.useWindowsCli && process.platform !== "win32") {
     const cmd = opts.cfg.windowsCzkawkaCliPath || "windows_czkawka_cli";
     const winArgs = [...opts.args, "-W"].map((arg) =>
       arg.startsWith("/") ? wslPathToWindowsCliPath(arg) : arg,
@@ -144,17 +306,24 @@ export function runCzkawkaCli(opts: {
     return { result, binaries, env: process.env as NodeJS.ProcessEnv };
   }
 
+  const working = resolveWorkingBinaries(opts.cfg, { checkVideoDeps: opts.args[0] === "video" });
+  const effectiveBinaries = {
+    czkawkaCliPath: working.czkawkaCli.path || binaries.czkawkaCliPath,
+    ffmpegPath: working.ffmpeg.path || binaries.ffmpegPath,
+    ffprobePath: working.ffprobe.path || binaries.ffprobePath,
+  };
+
   const env = buildCzkawkaEnv({
     cacheRootEffective: opts.cacheRootEffective,
     configRootEffective: opts.configRootEffective,
-    ffmpegPath: binaries.ffmpegPath || undefined,
-    ffprobePath: binaries.ffprobePath || undefined,
+    ffmpegPath: effectiveBinaries.ffmpegPath || undefined,
+    ffprobePath: effectiveBinaries.ffprobePath || undefined,
   });
-  const cmd = binaries.czkawkaCliPath || "czkawka_cli";
+  const cmd = effectiveBinaries.czkawkaCliPath || "czkawka_cli";
   const result = runCmd(cmd, opts.args, { env, timeoutMs: 60 * 60 * 1000 });
   // czkawka exit code 11 = "duplicates found" (intentional, not a crash)
   if (result.code === 11) result.ok = true;
-  return { result, binaries, env };
+  return { result, binaries: effectiveBinaries, env };
 }
 
 export function loadRawJsonIfExists(filePath: string | null): { ok: boolean; data: unknown | null; error?: string } {
@@ -174,17 +343,20 @@ export function normalizePathArray(v: unknown): string[] {
     : [];
 }
 
-export function normalizeFsPathArray(v: unknown): string[] {
-  return normalizePathArray(v).map(toCzkawkaFsPath);
+export function normalizeFsPathArray(v: unknown, platform: NodeJS.Platform = process.platform): string[] {
+  return normalizePathArray(v).map((p) => toCzkawkaFsPath(p, platform));
 }
 
 export function normalizeWindowsPathArray(v: unknown): string[] {
   return normalizePathArray(v).map(toWindowsCzkawkaPath);
 }
 
-export function toCzkawkaFsPath(input: string): string {
+export function toCzkawkaFsPath(input: string, platform: NodeJS.Platform = process.platform): string {
   const s = String(input || "").trim();
   if (!s) return s;
+  if (platform === "win32") {
+    return toWindowsCzkawkaPath(s);
+  }
   const m = /^([A-Za-z]):[\\/](.*)$/.exec(s);
   if (!m) return s;
   const drive = m[1].toLowerCase();
@@ -200,7 +372,8 @@ export function isWslDriveMountPath(p: string): boolean {
   return /^\/mnt\/[A-Za-z](?:\/|$)/.test(String(p || ""));
 }
 
-export function shouldUseWindowsCliForPaths(paths: string[]): boolean {
+export function shouldUseWindowsCliForPaths(paths: string[], platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === "win32") return false;
   return paths.some((p) => isWindowsStylePath(p) || isWslDriveMountPath(p));
 }
 
